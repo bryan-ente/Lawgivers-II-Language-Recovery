@@ -22,6 +22,8 @@ This mod aims to fix the language issues in Lawgivers II when using custom scena
 - Keep the original scenario installed if possible. Since 0.2.0 a compatible newer copy can supply missing texts. When upgrading, replace the previous DLL while the game is closed.
 - The plugin prefers the original version for each language. The fallback requires the same scenario name, author and file format, a data build no older than the save, and the same or a newer numeric scenario version. It checks saved IDs and XML coverage across core translation tables.
 - A “Compatible scenario” notice means the fallback ran. Texts can reflect the newer release. An ID reused for different content cannot be detected reliably. This does not migrate gameplay or repair a save that cannot reach the localization loader.
+- Version 0.3.0 restores partial XML tables for any matching scenario. A blank or missing entry is filled from English.xml in the same folder and at the same table index. If that entry is unavailable, the patch displays a neutral placeholder such as `Unknown Parameter #46`. It never uses an unrelated vanilla table.
+- The notice counts repaired entries across restored languages. For example, one missing ID in eight languages counts as eight entries. Existing nonempty rows are preserved. Missing files, invalid XML, absent system texts and conflicting candidates may still prevent recovery. Deleted rows that shift subsequent IDs cannot be detected reliably.
 - For support, share only the relevant Language Recovery lines from BepInEx/LogOutput.log, including the save version and any rejection reason.
 - Language data is restored in memory. Your save files remain untouched.
 - Keep the mod installed until the underlying issue is officially fixed.

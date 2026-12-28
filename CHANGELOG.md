@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 – Partial language recovery
+
+- Restore incomplete language tables across matching scenarios and preserve existing row positions.
+- Fill missing or blank entries from the same scenario's English XML. Use neutral ID labels when no English entry exists.
+- Report English replacements and placeholders in the notice and log.
+- Check tracked scenario IDs even for same-version candidates.
+
 ## 0.2.1 – Game updates
 
 - Skip only detected game builds below 8768. Unknown builds log a warning and attempt to load.

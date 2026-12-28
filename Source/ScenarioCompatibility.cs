@@ -77,57 +77,135 @@ internal sealed class ScenarioCompatibility
                     reason="duplicate ID in "+key;return Match.None;
                 }
             }
-            // Preserve the original exact match rule for the same revision and law set.
-            if(key=="laws"&&exact&&found.SetEquals(saved))return Match.Exact;
-            exact=false;
+            // Use exact priority for the same revision and law set. Check the remaining IDs too.
+            if(key=="laws"&&!found.SetEquals(saved))exact=false;
             foreach(int id in group.Value)if(!found.Contains(id)){
                 reason="missing "+key+" ID "+id;return Match.None;
             }
         }
-        return Match.Compatible;
+        return exact?Match.Exact:Match.Compatible;
     }
 
-    internal bool Complete(string text,bool compatible,out string reason)
+    // XML positions are IDs. Never compact a sparse table or borrow a vanilla row.
+    const int MaxCharacters=16*1024*1024, MaxExtraRows=65536;
+    static XmlDocument Parse(string xml)
     {
-        reason="invalid language XML";
+        if(string.IsNullOrWhiteSpace(xml)||xml.Length>MaxCharacters)return null;
         var settings=new XmlReaderSettings { DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,
-            MaxCharactersInDocument=16777216,IgnoreComments=true,IgnoreWhitespace=true };
-        using var r=XmlReader.Create(new StringReader(text),settings);
-        if(r.MoveToContent()!=XmlNodeType.Element||r.LocalName!="Data")return false;
-        bool system=false;
-        var checkedGroups=new HashSet<string>();
-        string group=null;int index=-1;bool needed=false,hasText=false;
-        while(r.Read()){
-            if(r.Depth>48)return false;
-            if(r.Depth==1&&r.NodeType==XmlNodeType.Element){
-                group=null;
-                if(r.LocalName=="System")system=!r.IsEmptyElement;
-                if((compatible||r.LocalName=="Laws")&&Groups.ContainsKey(r.LocalName)){
-                    group=r.LocalName;index=-1;
-                    if(!checkedGroups.Add(group)||r.IsEmptyElement)return false;
+            MaxCharactersInDocument=MaxCharacters,IgnoreComments=true,IgnoreWhitespace=true };
+        using var r=XmlReader.Create(new StringReader(xml),settings);
+        var doc=new XmlDocument { XmlResolver=null };
+        doc.Load(r);
+        var root=doc.DocumentElement;
+        if(root?.Name!="Data"||root.NamespaceURI!="")return null;
+        var names=new HashSet<string>();
+        foreach(XmlNode child in root.ChildNodes)
+            if(child is XmlElement && !names.Add(child.Name))return null;
+        // Bound tree depth before any recursive operation such as InnerText.
+        var queue=new Stack<(XmlNode node,int depth)>();
+        queue.Push((root,0));
+        while(queue.Count!=0){
+            var (node,depth)=queue.Pop();
+            if(depth>48)return null;
+            foreach(XmlNode child in node.ChildNodes)
+                if(child is XmlElement)queue.Push((child,depth+1));
+        }
+        return doc;
+    }
+
+    static bool Structured(string name)=>name=="Laws"||name=="Events"||name=="Nations"||name=="Parameters";
+    static List<XmlElement> Rows(XmlElement group,bool structured)
+    {
+        var rows=new List<XmlElement>();
+        if(group==null)return rows;
+        foreach(XmlNode n in group.ChildNodes){
+            if(n is not XmlElement e||e.Name!=(structured?"Item":"string"))return null;
+            rows.Add(e);
+        }
+        return rows;
+    }
+    static string Label(string group)=>group switch {
+        "LawArticles"=>"Law article","LawCommas"=>"Law paragraph","Media"=>"Media",
+        "Cities"=>"City","Competences"=>"Ministry",_=>group.TrimEnd('s')
+    };
+    static XmlElement Append(XmlElement parent,string name)
+    {
+        var e=parent.OwnerDocument.CreateElement(name);
+        parent.AppendChild(e);
+        return e;
+    }
+    static XmlElement Placeholder(XmlDocument doc,string group,string value)
+    {
+        if(!Structured(group)){
+            var row=doc.CreateElement("string");row.InnerText=value;return row;
+        }
+        var item=doc.CreateElement("Item");
+        var text=Append(item,"text");
+        Append(text,"string").InnerText=value;
+        if(group!="Nations")Append(text,"string").InnerText=value;
+        return item;
+    }
+    static bool HasText(XmlElement row,bool structured)
+    {
+        if(row==null)return false;
+        if(!structured)return !string.IsNullOrWhiteSpace(row.InnerText);
+        var text=row["text"];
+        if(text==null)return false;
+        foreach(XmlNode part in text.ChildNodes)
+            if(part.Name=="string"&&!string.IsNullOrWhiteSpace(part.InnerText))return true;
+        return false;
+    }
+
+    internal string Repair(string xml,string english,out int copied,out int placeholders,out string reason)
+    {
+        copied=placeholders=0;reason="invalid XML or missing System texts";
+        var doc=Parse(xml);
+        var root=doc?.DocumentElement;
+        if(root==null||string.IsNullOrWhiteSpace(root["System"]?.InnerText))return null;
+        XmlElement source=null;
+        if(english!=null&&english!=xml){
+            try { source=Parse(english)?.DocumentElement; }
+            catch(XmlException){ /* A broken secondary file cannot invalidate usable primary texts. */ }
+        }
+        int remaining=MaxExtraRows;
+        foreach(var pair in Groups){
+            string group=pair.Key;
+            bool structured=Structured(group);
+            var section=root[group];
+            var rows=Rows(section,structured);
+            if(rows==null){reason="unexpected XML layout in "+group;return null;}
+            var donor=Rows(source?[group],structured);
+            int last=-1;
+            foreach(int id in pair.Value){
+                if(id<0||id>1000000){reason="invalid "+group+" ID "+id;return null;}
+                last=Math.Max(last,id);
+            }
+            if(last<0)continue;
+            remaining-=Math.Max(0,last+1-rows.Count);
+            if(remaining<0){reason="excessive XML expansion";return null;}
+            section??=Append(root,group);
+            // XML index zero and unused gaps still need real array slots.
+            while(rows.Count<=last){
+                var empty=Placeholder(doc,group,"");
+                section.AppendChild(empty);rows.Add(empty);
+            }
+            foreach(int id in pair.Value){
+                if(HasText(rows[id],structured))continue;
+                XmlElement replacement;
+                if(donor!=null&&id<donor.Count&&HasText(donor[id],structured)){
+                    replacement=(XmlElement)doc.ImportNode(donor[id],true);
+                    copied++;
+                }else{
+                    replacement=Placeholder(doc,group,"Unknown "+Label(group)+" #"+id);
+                    placeholders++;
                 }
-            }
-            if(group==null)continue;
-            if(r.Depth==2&&r.NodeType==XmlNodeType.Element){
-                if(r.LocalName!=(group=="Laws"||group=="Events"||group=="Nations"||group=="Parameters"?"Item":"string"))return false;
-                index++;
-                needed=compatible&&Groups[group].Contains(index);
-                hasText=false;
-                if(needed&&r.IsEmptyElement){reason="empty "+group+" #"+index;return false;}
-            }
-            if(needed&&(r.NodeType==XmlNodeType.Text||r.NodeType==XmlNodeType.CDATA)&&!string.IsNullOrWhiteSpace(r.Value))hasText=true;
-            if(r.Depth==2&&r.NodeType==XmlNodeType.EndElement&&needed&&!hasText){
-                reason="blank "+group+" #"+index;return false;
-            }
-            if(r.Depth==1&&r.NodeType==XmlNodeType.EndElement){
-                foreach(int id in Groups[group])if(id<0||id>index){reason="missing "+group+" #"+id;return false;}
-                group=null;
+                section.ReplaceChild(replacement,rows[id]);
             }
         }
-        foreach(string name in Groups.Keys)if((compatible||name=="Laws")&&!checkedGroups.Contains(name)){
-            reason="missing XML section "+name;return false;
-        }
-        reason=system?null:"missing System texts";
-        return system;
+        reason=null;
+        if(copied+placeholders==0)return xml;
+        var result=root.OuterXml;
+        if(result.Length>MaxCharacters){reason="repaired XML too large";return null;}
+        return result;
     }
 }

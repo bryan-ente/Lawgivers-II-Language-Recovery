@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace Community.LG2;
 
-[BepInPlugin("community.lg2.language-recovery","Language Recovery","0.2.1")]
+[BepInPlugin("community.lg2.language-recovery","Language Recovery","0.3.0")]
 [BepInProcess("Lawgivers II.exe")]
 public sealed class LanguageRecovery : BasePlugin
 {
@@ -100,25 +100,36 @@ public sealed class LanguageRecovery : BasePlugin
         }
     }
 
-    static string ReadLanguage(List<string> dirs,string name,ScenarioCompatibility saved,bool fallback,out bool ambiguous)
+    static string ReadXml(string dir,string name)
     {
-        ambiguous=false;
+        var path=Path.Combine(dir,name+".xml");
+        if(!File.Exists(path)||!Plain(path)||new FileInfo(path).Length>16*1024*1024)return null;
+        return File.ReadAllText(path);
+    }
+
+    static string ReadLanguage(List<string> dirs,string name,ScenarioCompatibility saved,
+        out bool ambiguous,out int copied,out int placeholders)
+    {
+        ambiguous=false;copied=placeholders=0;
         if(string.IsNullOrEmpty(name)||name.Length>60)return null;
         foreach(char c in name)if(!char.IsLetterOrDigit(c)&&c!='-'&&c!='_'&&c!=' ')return null;
         string xml=null;
         foreach(string dir in dirs){
             try{
-                var file=Path.Combine(dir,name+".xml");
-                if(!File.Exists(file)||!Plain(file)||new FileInfo(file).Length>16*1024*1024)continue;
-                var text=File.ReadAllText(file);
-                if(!saved.Complete(text,fallback,out var reason)){
-                    log.LogWarning("Skipped "+name+" XML: "+reason);continue;
+                var text=ReadXml(dir,name);
+                if(text==null)continue;
+                string english=null;
+                if(name!="English"){
+                    try{english=ReadXml(dir,"English");}
+                    catch(IOException){}catch(UnauthorizedAccessException){}
                 }
-                if(xml!=null && xml!=text){
+                var repaired=saved.Repair(text,english,out int fromEnglish,out int unknown,out var reason);
+                if(repaired==null){log.LogWarning("Skipped "+name+" XML: "+reason);continue;}
+                if(xml!=null && xml!=repaired){
                     log.LogWarning("Different matching "+name+" files. Skipping ambiguous language.");
                     ambiguous=true;return null;
                 }
-                xml=text;
+                xml=repaired;copied=fromEnglish;placeholders=unknown;
             }catch(Exception e){log.LogWarning("Cannot read "+name+" XML: "+e.GetType().Name);}
         }
         return xml;
@@ -155,24 +166,26 @@ public sealed class LanguageRecovery : BasePlugin
             log.LogInfo("Save scenario: "+saved.Name+" "+saved.Version+" / build "+saved.Build+" / format "+saved.Format);
             Find(saved,exact,compatible);
             if(exact.Count==0&&compatible.Count==0){log.LogWarning("No matching installed scenario. Check name, author, format, version and saved IDs.");return;}
-            int restored=0;bool usedFallback=false;
+            int restored=0,englishRows=0,unknownRows=0;bool usedFallback=false;
             foreach(int key in pending){
                 try{
                     if(key<1||key>Language.localizations.Count)continue;
                     var loc=Language.localizations[key-1];
                     string name=loc.NameEnglish;
-                    var xml=ReadLanguage(exact,name,saved,false,out var ambiguous);
+                    var xml=ReadLanguage(exact,name,saved,out var ambiguous,out int copied,out int placeholders);
                     bool fallback=xml==null&&!ambiguous;
-                    if(fallback)xml=ReadLanguage(compatible,name,saved,true,out _);
-                    if(xml==null){log.LogWarning("No unique complete XML for language #"+key);continue;}
+                    if(fallback)xml=ReadLanguage(compatible,name,saved,out _,out copied,out placeholders);
+                    if(xml==null){log.LogWarning("No unique usable XML for language #"+key);continue;}
                     var data=Language.Deserialize(xml)?.Cast<Language.Data>();
                     if(data?.System==null||data.Laws==null||data.Laws.Length<=maxId)continue;
                     s.localizations[key].languageData=data;
                     restored++;usedFallback|=fallback;
+                    englishRows+=copied;unknownRows+=placeholders;
+                    if(copied+placeholders>0)log.LogInfo(name+" entries repaired: "+copied+" English, "+placeholders+" placeholders.");
                     log.LogInfo("Recovered "+name+" from "+(fallback?"compatible scenario XML (fallback, in memory).":"scenario XML (in memory)."));
                 }catch(Exception e){log.LogWarning("Skipped language #"+key+": "+e.GetType().Name);}
             }
-            if(restored>0)RecoveryNotice.Schedule(restored,usedFallback);
+            if(restored>0)RecoveryNotice.Schedule(restored,usedFallback,englishRows,unknownRows);
         } catch(Exception e){log.LogWarning("Recovery skipped: "+e.GetType().Name);}
     }
 }
@@ -181,14 +194,14 @@ public sealed class LanguageRecovery : BasePlugin
 public sealed class RecoveryNotice : MonoBehaviour
 {
     public RecoveryNotice(IntPtr ptr) : base(ptr) {}
-    static int count;
+    static int count,englishRows,unknownRows;
     static bool fallback;
     static long due, shown;
     static GUIStyle title, detail;
 
-    internal static void Schedule(int restored,bool compatible)
+    internal static void Schedule(int restored,bool compatible,int copied,int placeholders)
     {
-        count=restored;fallback=compatible;
+        count=restored;fallback=compatible;englishRows=copied;unknownRows=placeholders;
         due=Environment.TickCount64+1000;
         shown=0;
     }
@@ -204,7 +217,7 @@ public sealed class RecoveryNotice : MonoBehaviour
             if(elapsed>=9000){count=0;return;}
             float alpha=Math.Min(1f,(9000-elapsed)/700f);
             float scale=Math.Clamp(Screen.width/1600f,0.8f,1.8f);
-            float w=Math.Min(Screen.width-12,420*scale), h=72*scale;
+            float w=Math.Min(Screen.width-12,420*scale), h=(englishRows+unknownRows>0?100:72)*scale;
             float x=(Screen.width-w)/2, y=18*scale;
             var old=GUI.color;
             int depth=GUI.depth;
@@ -223,6 +236,9 @@ public sealed class RecoveryNotice : MonoBehaviour
                 GUI.color=new Color(1,1,1,alpha);
                 GUI.Label(new Rect(x,y+37*scale,w,26*scale),(fallback?"Compatible scenario  ·  ":"Language Recovery  ·  ")+count+
                     (count==1?" language":" languages"),detail);
+                if(englishRows+unknownRows>0)
+                    GUI.Label(new Rect(x,y+63*scale,w,26*scale),
+                        $"Entries repaired: {englishRows} English  ·  {unknownRows} placeholders",detail);
                 if(now==shown)LanguageRecovery.log.LogInfo("Recovery notice displayed.");
             } finally { GUI.color=old; GUI.depth=depth; }
         } catch(Exception e){
