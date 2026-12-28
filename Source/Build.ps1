@@ -10,7 +10,7 @@ $compiler=Join-Path $base "$sdk\Roslyn\bincore\csc.dll"
 $refs=@('System.Private.CoreLib','System.Runtime','System.IO.FileSystem','System.Console','netstandard','System.Text.Json','System.Collections','System.Linq','System.Xml.ReaderWriter','System.Private.Xml','System.Text.Encoding.Extensions','System.Memory','System.Reflection','System.Runtime.InteropServices') | ForEach-Object {"-r:$root\dotnet\$_.dll"}
 $refs+=@('BepInEx.Core','BepInEx.Unity.IL2CPP','BepInEx.Unity.Common','Il2CppInterop.Runtime','0Harmony') | ForEach-Object {"-r:$root\BepInEx\core\$_.dll"}
 $refs+=@('Lawgivers','UnityEngine.CoreModule','UnityEngine.IMGUIModule','UnityEngine.TextRenderingModule','UnityEngine.ImageConversionModule','Il2Cppmscorlib','Il2CppSystem.Xml') | ForEach-Object {"-r:$root\BepInEx\interop\$_.dll"}
-dotnet $compiler -nologo -nostdlib -target:library "-out:$PSScriptRoot\LanguageRecovery.dll" @refs "$PSScriptRoot\LanguageRecovery.cs"
+dotnet $compiler -nologo -nostdlib -target:library "-out:$PSScriptRoot\LanguageRecovery.dll" @refs "$PSScriptRoot\LanguageRecovery.cs" "$PSScriptRoot\ScenarioCompatibility.cs"
 if($LASTEXITCODE){throw 'Compilation failed.'}
 Write-Output 'Built Source\LanguageRecovery.dll. Copy it to BepInEx\plugins to install.'
 

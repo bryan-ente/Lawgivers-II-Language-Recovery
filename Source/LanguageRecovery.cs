@@ -3,7 +3,7 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Text.Json;
-using System.Xml;
+using Match = Community.LG2.ScenarioCompatibility.Match;
 using BepInEx;
 using BepInEx.Logging;
 using BepInEx.Unity.IL2CPP;
@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace Community.LG2;
 
-[BepInPlugin("community.lg2.language-recovery","Language Recovery","0.1.1")]
+[BepInPlugin("community.lg2.language-recovery","Language Recovery","0.2.0")]
 [BepInProcess("Lawgivers II.exe")]
 public sealed class LanguageRecovery : BasePlugin
 {
@@ -63,51 +63,51 @@ public sealed class LanguageRecovery : BasePlugin
                 foreach(var p in Dirs(dir))yield return p;
     }
 
-    static bool Matches(string path,Scenario s,HashSet<int> ids)
+    static void Find(ScenarioCompatibility saved,List<string> exact,List<string> compatible)
     {
-        if(!Plain(path)||new FileInfo(path).Length>64*1024*1024)return false;
-        using var doc=JsonDocument.Parse(File.ReadAllBytes(path),Options);
-        var j=doc.RootElement;
-        var info=j.GetProperty("info");
-        if(info.GetProperty("name").GetString()!=s.info.name ||
-           info.GetProperty("version").GetString()!=s.info.version ||
-           info.GetProperty("author").GetString()!=s.info.author ||
-           info.GetProperty("build").GetInt32()!=s.info.build ||
-           info.GetProperty("fileVersion").GetInt32()!=s.info.fileVersion)return false;
-        var laws=j.GetProperty("laws");
-        if(laws.GetArrayLength()!=ids.Count)return false;
-        var missing=new HashSet<int>(ids);
-        foreach(var law in laws.EnumerateArray())
-            if(!missing.Remove(law.GetProperty("id").GetInt32()))return false;
-        return missing.Count==0;
+        foreach(string dir in Roots()){
+            try{
+                foreach(string file in Directory.EnumerateFiles(dir,"*.scenario")){
+                    try{
+                        if(!Plain(file)||new FileInfo(file).Length>64*1024*1024)continue;
+                        using var doc=JsonDocument.Parse(File.ReadAllBytes(file),ScenarioCompatibility.Options);
+                        var match=saved.Check(doc.RootElement,out var reason);
+                        if(match==Match.None){
+                            if(reason!=null)log.LogWarning("Scenario rejected: "+reason);
+                            continue;
+                        }
+                        var dirs=match==Match.Exact?exact:compatible;
+                        if(!dirs.Contains(dir))dirs.Add(dir);
+                        var info=doc.RootElement.GetProperty("info");
+                        log.LogInfo(match+" scenario candidate: "+info.GetProperty("version")+" / build "+info.GetProperty("build"));
+                    }catch(Exception e){log.LogDebug("Scenario skipped: "+e.GetType().Name);}
+                }
+            }catch(IOException){continue;}catch(UnauthorizedAccessException){continue;}
+        }
     }
 
-    static string ReadLanguage(List<string> dirs,string name,int maxId)
+    static string ReadLanguage(List<string> dirs,string name,ScenarioCompatibility saved,bool fallback,out bool ambiguous)
     {
+        ambiguous=false;
         if(string.IsNullOrEmpty(name)||name.Length>60)return null;
         foreach(char c in name)if(!char.IsLetterOrDigit(c)&&c!='-'&&c!='_'&&c!=' ')return null;
         string xml=null;
         foreach(string dir in dirs){
-            var file=Path.Combine(dir,name+".xml");
-            if(!File.Exists(file)||!Plain(file)||new FileInfo(file).Length>16*1024*1024)continue;
-            var text=File.ReadAllText(file);
-            if(xml!=null && xml!=text){log.LogWarning("Different matching "+name+" files. Skipping ambiguous language.");return null;}
-            xml=text;
+            try{
+                var file=Path.Combine(dir,name+".xml");
+                if(!File.Exists(file)||!Plain(file)||new FileInfo(file).Length>16*1024*1024)continue;
+                var text=File.ReadAllText(file);
+                if(!saved.Complete(text,fallback,out var reason)){
+                    log.LogWarning("Skipped "+name+" XML: "+reason);continue;
+                }
+                if(xml!=null && xml!=text){
+                    log.LogWarning("Different matching "+name+" files. Skipping ambiguous language.");
+                    ambiguous=true;return null;
+                }
+                xml=text;
+            }catch(Exception e){log.LogWarning("Cannot read "+name+" XML: "+e.GetType().Name);}
         }
-        if(xml==null)return null;
-        var settings=new XmlReaderSettings { DtdProcessing=DtdProcessing.Prohibit, XmlResolver=null, MaxCharactersInDocument=16777216 };
-        using var reader=XmlReader.Create(new StringReader(xml),settings);
-        if(reader.MoveToContent()!=XmlNodeType.Element||reader.LocalName!="Data")return null;
-        bool system=false,laws=false;int count=0;
-        while(reader.Read()){
-            if(reader.Depth>48)return null;
-            if(reader.Depth==1&&reader.NodeType==XmlNodeType.Element){
-                system|=reader.LocalName=="System"&&!reader.IsEmptyElement;
-                laws=reader.LocalName=="Laws";
-            }
-            if(laws&&reader.Depth==2&&reader.NodeType==XmlNodeType.Element&&reader.LocalName=="Item")count++;
-        }
-        return system&&count>maxId?xml:null;
+        return xml;
     }
 
     // Prefix only populates missing in-memory fields. Original game code always runs.
@@ -123,32 +123,42 @@ public sealed class LanguageRecovery : BasePlugin
                     pending.Add(pair.Key);
             }
             if(pending.Count==0)return;
-            var ids=new HashSet<int>();int maxId=0;
-            foreach(var law in s.laws){ids.Add(law.id);maxId=Math.Max(maxId,law.id);}
-            var dirs=new List<string>();
-            foreach(string dir in Roots()){
-                foreach(string file in Directory.EnumerateFiles(dir,"*.scenario")){
-                    try{if(Matches(file,s,ids)){dirs.Add(dir);break;}}
-                    catch(Exception){continue;}
-                }
-            }
-            if(dirs.Count==0){log.LogWarning("No matching installed scenario. Check name, author, version, build and law IDs.");return;}
-            int restored=0;
+            var saved=new ScenarioCompatibility(s.info.name,s.info.author,s.info.version,s.info.build,s.info.fileVersion);
+            int maxId=0;
+            foreach(var law in s.laws){saved.Add("Laws",law.id);maxId=Math.Max(maxId,law.id);}
+            if(s.lawArticles!=null)foreach(var row in s.lawArticles)saved.Add("LawArticles",row.id);
+            if(s.lawCommas!=null)foreach(var row in s.lawCommas)saved.Add("LawCommas",row.id);
+            if(s.events!=null)foreach(var row in s.events)saved.Add("Events",row.id);
+            if(s.buildings!=null)foreach(var row in s.buildings)saved.Add("Buildings",row.id);
+            if(s.parameters!=null)foreach(var row in s.parameters)saved.Add("Parameters",row.id);
+            if(s.resources!=null)foreach(var row in s.resources)saved.Add("Resources",row.id);
+            if(s.nations!=null)foreach(var row in s.nations)saved.Add("Nations",row.id);
+            if(s.cities!=null)foreach(var row in s.cities)saved.Add("Cities",row.id);
+            if(s.media!=null)foreach(var row in s.media)saved.Add("Media",row.id);
+            if(s.competences!=null)foreach(var row in s.competences)saved.Add("Competences",row.id);
+            if(s.regions!=null)foreach(var row in s.regions)saved.Add("Regions",row.id);
+            var exact=new List<string>();var compatible=new List<string>();
+            log.LogInfo("Save scenario: "+saved.Name+" "+saved.Version+" / build "+saved.Build+" / format "+saved.Format);
+            Find(saved,exact,compatible);
+            if(exact.Count==0&&compatible.Count==0){log.LogWarning("No matching installed scenario. Check name, author, format, version and saved IDs.");return;}
+            int restored=0;bool usedFallback=false;
             foreach(int key in pending){
                 try{
                     if(key<1||key>Language.localizations.Count)continue;
                     var loc=Language.localizations[key-1];
                     string name=loc.NameEnglish;
-                    var xml=ReadLanguage(dirs,name,maxId);
+                    var xml=ReadLanguage(exact,name,saved,false,out var ambiguous);
+                    bool fallback=xml==null&&!ambiguous;
+                    if(fallback)xml=ReadLanguage(compatible,name,saved,true,out _);
                     if(xml==null){log.LogWarning("No unique complete XML for language #"+key);continue;}
                     var data=Language.Deserialize(xml)?.Cast<Language.Data>();
                     if(data?.System==null||data.Laws==null||data.Laws.Length<=maxId)continue;
                     s.localizations[key].languageData=data;
-                    restored++;
-                    log.LogInfo("Recovered "+name+" from scenario XML (in memory).");
+                    restored++;usedFallback|=fallback;
+                    log.LogInfo("Recovered "+name+" from "+(fallback?"compatible scenario XML (fallback, in memory).":"scenario XML (in memory)."));
                 }catch(Exception e){log.LogWarning("Skipped language #"+key+": "+e.GetType().Name);}
             }
-            if(restored>0)RecoveryNotice.Schedule(restored);
+            if(restored>0)RecoveryNotice.Schedule(restored,usedFallback);
         } catch(Exception e){log.LogWarning("Recovery skipped: "+e.GetType().Name);}
     }
 }
@@ -158,12 +168,13 @@ public sealed class RecoveryNotice : MonoBehaviour
 {
     public RecoveryNotice(IntPtr ptr) : base(ptr) {}
     static int count;
+    static bool fallback;
     static long due, shown;
     static GUIStyle title, detail;
 
-    internal static void Schedule(int restored)
+    internal static void Schedule(int restored,bool compatible)
     {
-        count=restored;
+        count=restored;fallback=compatible;
         due=Environment.TickCount64+1000;
         shown=0;
     }
@@ -196,7 +207,7 @@ public sealed class RecoveryNotice : MonoBehaviour
                 GUI.DrawTexture(new Rect(x,y,5*scale,h),Texture2D.whiteTexture);
                 GUI.Label(new Rect(x,y+5*scale,w,34*scale),"Language data restored",title);
                 GUI.color=new Color(1,1,1,alpha);
-                GUI.Label(new Rect(x,y+37*scale,w,26*scale),"Language Recovery  ·  "+count+
+                GUI.Label(new Rect(x,y+37*scale,w,26*scale),(fallback?"Compatible scenario  ·  ":"Language Recovery  ·  ")+count+
                     (count==1?" language":" languages"),detail);
                 if(now==shown)LanguageRecovery.log.LogInfo("Recovery notice displayed.");
             } finally { GUI.color=old; GUI.depth=depth; }
