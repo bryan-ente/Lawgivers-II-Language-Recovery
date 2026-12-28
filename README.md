@@ -7,7 +7,7 @@ This mod aims to fix the language issues in Lawgivers II when using custom scena
 ## How to install
 
 1. Back up your current worlds folder under %USERPROFILE%\AppData\LocalLow\SomniumSoft\Lawgivers II
-2. Switch to Steam, right-click Lawgivers II -> Manage -> Browse local files. Look for the Lawgivers II.exe and Build 8768.json files.
+2. Switch to Steam, right-click Lawgivers II -> Manage -> Browse local files. Locate the folder containing `Lawgivers II.exe`.
 
 ==== If you already have BepInEx 6 installed for IL2CPP simply skip to step 4, otherwise continue ====
 
@@ -17,7 +17,7 @@ This mod aims to fix the language issues in Lawgivers II when using custom scena
 
 ## Important Notes
 
-- Currently compatible with Lawgivers II v0.17.12 (Build 8768).
+- Build 8768 or later. Unknown builds also attempt to load. Future game changes may affect compatibility.
 - Requires BepInEx 6 Unity IL2CPP (Windows x64).
 - Keep the original scenario installed if possible. Since 0.2.0 a compatible newer copy can supply missing texts. When upgrading, replace the previous DLL while the game is closed.
 - The plugin prefers the original version for each language. The fallback requires the same scenario name, author and file format, a data build no older than the save, and the same or a newer numeric scenario version. It checks saved IDs and XML coverage across core translation tables.

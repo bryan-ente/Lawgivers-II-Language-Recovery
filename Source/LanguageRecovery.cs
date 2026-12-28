@@ -13,7 +13,7 @@ using UnityEngine;
 
 namespace Community.LG2;
 
-[BepInPlugin("community.lg2.language-recovery","Language Recovery","0.2.0")]
+[BepInPlugin("community.lg2.language-recovery","Language Recovery","0.2.1")]
 [BepInProcess("Lawgivers II.exe")]
 public sealed class LanguageRecovery : BasePlugin
 {
@@ -23,23 +23,37 @@ public sealed class LanguageRecovery : BasePlugin
     {
         log=Log;
         try {
-            string marker=Path.Combine(Paths.GameRootPath,"Build 8768.json");
-            if (!File.Exists(marker) || !Supported(marker)) {
-                log.LogWarning("Inactive: expected Windows build 8768 / 0.17.12."); return;
+            int? build=InstalledBuild();
+            if (build.HasValue && build.Value < 8768) {
+                log.LogInfo($"Ignore: build {build} is below 8768."); return;
             }
+            if (!build.HasValue) log.LogWarning("Unknown game build. Attempting recovery hook.");
             new Harmony("community.lg2.language-recovery").Patch(
                 AccessTools.Method(typeof(Scenario),"LoadLocalizations",Type.EmptyTypes),
                 prefix:new HarmonyMethod(typeof(LanguageRecovery),nameof(Recover)));
             try { AddComponent<RecoveryNotice>(); } catch(Exception e){log.LogWarning("Notice unavailable: "+e.Message);}
-            log.LogInfo("Ready for build 8768. Missing scenario language records only.");
+            log.LogInfo($"Ready for build {build?.ToString() ?? "unknown"}. Missing scenario language records only.");
         } catch(Exception e) { log.LogError("Inactive: "+e.GetType().Name); }
     }
 
-    static bool Supported(string marker)
+    static int? InstalledBuild()
     {
-        using var doc=JsonDocument.Parse(File.ReadAllBytes(marker),Options);
-        var j=doc.RootElement;
-        return j.GetProperty("build").ToString()=="8768" && j.GetProperty("version").GetString()=="0.17.12";
+        int? newest=null;
+        try {
+            foreach (var path in Directory.EnumerateFiles(Paths.GameRootPath,"Build *.json")) {
+                var name=Path.GetFileNameWithoutExtension(path);
+                int.TryParse(name.Substring(6),out int build);
+                try {
+                    using var doc=JsonDocument.Parse(File.ReadAllBytes(path),Options);
+                    if (doc.RootElement.TryGetProperty("build",out var field) &&
+                        int.TryParse(field.ToString(),out int value) && value>0) build=value;
+                } catch (Exception e) {
+                    log.LogWarning("Cannot read "+name+": "+e.Message);
+                }
+                if (build>0 && (!newest.HasValue || build>newest.Value)) newest=build;
+            }
+        } catch (Exception e) { log.LogWarning("Build detection: "+e.Message); }
+        return newest;
     }
 
     static bool Plain(string p) => (File.GetAttributes(p)&FileAttributes.ReparsePoint)==0;
