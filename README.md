@@ -4,6 +4,9 @@ This mod aims to fix the language issues in Lawgivers II when using custom scena
 
 **You can find the DLL in the Releases section**!
 
+> [!NOTE]
+> **Update for Build 8833**: Based on my testing, newly created savegames appear to retain their localization data correctly. Previously affected savegames may still require this patch to restore missing language data.
+
 ## How to install
 
 1. Back up your current worlds folder under %USERPROFILE%\AppData\LocalLow\SomniumSoft\Lawgivers II
